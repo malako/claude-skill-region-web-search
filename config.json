@@ -1,0 +1,7 @@
+{
+  "_comment": "Settings for the region-web-search skill. Env vars override these. To move the SearXNG host (localhost -> NUC -> Proxmox), change 'searxng_url' below — nothing else.",
+  "searxng_url": "http://localhost:8080",
+  "default_region": "se-sv",
+  "default_backend": "auto",
+  "brave_api_key": ""
+}

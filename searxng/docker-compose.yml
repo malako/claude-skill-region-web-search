@@ -1,0 +1,14 @@
+# Local SearXNG prototype backing the region-web-search skill.
+# Validates region-correct results under repeated queries (where DuckDuckGo throttles).
+# Promote to a permanent host later; this is the localhost proof-of-concept.
+services:
+  searxng:
+    image: searxng/searxng:latest
+    container_name: searxng-poc
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./config:/etc/searxng
+    environment:
+      - SEARXNG_BASE_URL=http://localhost:8080/
+    restart: unless-stopped

@@ -1,0 +1,16 @@
+# EXAMPLE config for SearXNG. The real file (config/settings.yml) is gitignored
+# because it holds a secret_key. Setup:
+#   cp searxng/settings.yml.example searxng/config/settings.yml
+#   # then set secret_key to the output of:  openssl rand -hex 32
+use_default_settings: true
+
+server:
+  secret_key: "REPLACE_WITH_openssl_rand_-hex_32"
+  limiter: false                    # allow our own programmatic JSON queries
+  image_proxy: false
+
+search:
+  formats:
+    - html
+    - json                          # JSON API — OFF by default, this enables it
+  default_lang: "sv-SE"

@@ -1,0 +1,8 @@
+# Real SearXNG config holds a secret_key — keep it out of git.
+# Clone workflow: copy settings.yml.example -> settings.yml and set a secret.
+searxng/config/settings.yml
+.env
+
+# Python
+__pycache__/
+*.pyc
