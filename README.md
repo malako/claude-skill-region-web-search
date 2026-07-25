@@ -48,27 +48,36 @@ Then point the skill at it (already the default): `searxng_url` in `config.json`
 
 ```bash
 python3 search.py "QUERY" [--region cc-ll] [--backend auto|searxng|duckduckgo|brave] \
-                          [--count N] [--format text|json]
+                          [--count N] [--shopping] [--site a.com,b.com] [--format text|json]
 ```
 
 ```bash
-# Swedish product search, raw results
-python3 search.py "bäst i test luftvärmepump" --count 6
+# product/price/stock — bias toward Swedish retailers & Prisjakt
+python3 search.py "netgear gs108tv2" --shopping --count 6
 
-# machine-readable
+# restrict to specific sites
+python3 search.py "iphone 15 pris" --site prisjakt.nu,amazon.se
+
+# general Swedish search, machine-readable
 python3 search.py "TP-Link TL-POE170S köp" --format json
 
 # a different region
 python3 search.py "beste wärmepumpe" --region de-de
 ```
 
-Output (`--format json`): `{query, region, backend, results:[{title,url,snippet}]}`.
-A query with no hits returns an empty `results` list and exit 0 — not an error.
+**Use `--shopping` for product/price/stock queries** — plain search returns
+forums and spec pages, not listings.
+
+Output (`--format json`): `{query, region, backend, instance, unresponsive_engines,
+results:[{title, url, snippet, engine}]}` (plus `relaxed_to` if relaxed). A query
+with no hits returns an empty `results` list and exit 0 — not an error; a `note:`
+line on stderr reports which engines were unresponsive.
 
 ## Configuration
 
 Settings live in `config.json`. Resolution order: **environment variable >
-`config.json` > built-in default**. Keys: `searxng_url`, `brave_api_key`,
+`config.json` > built-in default**. Keys: `searxng_url`, `searxng_url_fallback`
+(backup instance, tried on failure before erroring), `brave_api_key`,
 `default_region`, `default_backend`.
 
 To move the SearXNG host, change the one `searxng_url` line — nothing else. For
@@ -76,6 +85,19 @@ a one-off override without editing the file: `SEARXNG_URL=http://host:8080`.
 
 The real `searxng/config/settings.yml` holds a `secret_key` and is gitignored;
 `settings.yml.example` is the template.
+
+## Robustness note
+
+SearXNG aggregates free public engines, so it's far more resilient than scraping
+one engine directly (10+ rapid queries are no problem where direct DuckDuckGo
+locks out after ~6–8). But it's not infinite: under *sustained heavy* load the
+upstream engines (Google, Brave, Startpage, DuckDuckGo) can each rate-limit your
+instance, producing transient `0 results`. When that happens the stderr `note:`
+lists the unresponsive engines, and it clears on its own in minutes.
+
+To raise the ceiling: enable more/diverse engines in `settings.yml`, run the
+instance on a stable-IP host, and add a `searxng_url_fallback` pointing at a
+second instance.
 
 ## License
 

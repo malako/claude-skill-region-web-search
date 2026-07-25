@@ -2,14 +2,19 @@
 """Region-correct web search returning raw, attributable results.
 
 Three interchangeable backends behind one interface. Pick with --backend, or
-let it auto-select: SearXNG if SEARXNG_URL is set, else Brave if BRAVE_API_KEY
-is set, else DuckDuckGo (no key, no server, works out of the box).
+let it auto-select: SearXNG if searxng_url is set, else Brave if a key is set,
+else DuckDuckGo (no key, no server, works out of the box).
 
-Output is raw results (title + url + snippet) as JSON or text — never a
-model-written summary. The caller cites these directly.
+Output is raw results (title + url + snippet + engine) as JSON or text — never
+a model-written summary. The caller cites these directly.
 
 Region is given as "cc-ll" (country-language), e.g. se-sv (Sweden/Swedish),
 no-nb (Norway), de-de, uk-en, us-en. Default: se-sv.
+
+Shopping: `--shopping` biases toward Swedish retailers/aggregators via a
+site:-filter (the skill's #1 use case — product/price/stock). `--site DOMAIN`
+restricts to specific domains. On zero hits the query is auto-retried once with
+the last term dropped, and diagnostics (which engines failed) are printed.
 """
 import argparse
 import json
@@ -30,6 +35,14 @@ class SearchError(RuntimeError):
 # no code change. Point REGION_SEARCH_CONFIG elsewhere to use a different file.
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.environ.get("REGION_SEARCH_CONFIG") or os.path.join(SCRIPT_DIR, "config.json")
+
+# Swedish retailers/aggregators for --shopping. Prisjakt aggregates most stores;
+# amazon.se/blocket cover new+used. Edit to taste — keep the list short so the
+# site:-filter doesn't overrun engine query limits.
+SHOPPING_SITES = [
+    "prisjakt.nu", "amazon.se", "blocket.se", "dustin.se",
+    "kjell.com", "netonnet.se", "webhallen.com", "elgiganten.se",
+]
 
 
 def load_config():
@@ -80,7 +93,18 @@ def parse_region(region):
     return cc.upper(), ll
 
 
+def apply_site_filter(query, shopping, sites):
+    """Wrap the query with a `(site:a OR site:b ...)` clause if asked."""
+    domains = list(SHOPPING_SITES) if shopping else []
+    domains += list(sites or [])
+    if not domains:
+        return query
+    clause = " OR ".join(f"site:{d}" for d in dict.fromkeys(domains))  # dedupe, keep order
+    return f"{query} ({clause})"
+
+
 # --- backends -------------------------------------------------------------
+# Each backend returns (results, meta). meta: {instance, engines, unresponsive}.
 
 def backend_duckduckgo(query, region, count, language):
     """Keyless. Scrapes the HTML endpoint; region via DDG's `kl` param."""
@@ -94,7 +118,7 @@ def backend_duckduckgo(query, region, count, language):
         raise SearchError(
             "DuckDuckGo is rate-limiting this IP (anti-bot 'anomaly' page). "
             "It clears on its own after a few minutes. For robust/high-volume "
-            "search, configure SEARXNG_URL (self-hosted, no key) or BRAVE_API_KEY.")
+            "search, configure searxng_url (self-hosted, no key) or a Brave key.")
     soup = BeautifulSoup(html, "html.parser")
     results = []
     for res in soup.select(".result"):
@@ -102,52 +126,64 @@ def backend_duckduckgo(query, region, count, language):
         if not a:
             continue
         href = a.get("href", "")
-        # DDG wraps real URLs in a redirect; unwrap the uddg= param.
         m = urllib.parse.parse_qs(urllib.parse.urlparse(href).query).get("uddg")
         url = m[0] if m else href
-        # Skip sponsored rows (ad_domain / y.js redirects).
-        if "duckduckgo.com/y.js" in href or "ad_domain" in href:
+        if "duckduckgo.com/y.js" in href or "ad_domain" in href:  # skip ads
             continue
         sn = res.select_one(".result__snippet")
         results.append({
             "title": a.get_text(" ", strip=True),
             "url": url,
             "snippet": sn.get_text(" ", strip=True) if sn else "",
+            "engine": "duckduckgo",
         })
         if len(results) >= count:
             break
     if not results:
+        # For a scrape, zero almost always means a soft block, not "no hits".
         raise SearchError(
             "duckduckgo returned no parseable results — likely rate-limited or "
-            "markup changed. Retry, or configure SEARXNG_URL / BRAVE_API_KEY.")
-    return results
+            "markup changed. Retry, or configure searxng_url / a Brave key.")
+    return results, {"instance": "duckduckgo/html", "engines": ["duckduckgo"],
+                     "unresponsive": []}
 
 
 def backend_searxng(query, region, count, language):
-    """Self-hosted SearXNG JSON API. URL from SEARXNG_URL env or config.json."""
-    base = cfg("searxng_url", env="SEARXNG_URL")
-    if not base:
+    """Self-hosted SearXNG JSON API. Tries searxng_url, then searxng_url_fallback."""
+    bases = [u for u in (cfg("searxng_url", env="SEARXNG_URL"),
+                         cfg("searxng_url_fallback", env="SEARXNG_URL_FALLBACK")) if u]
+    if not bases:
         raise SearchError("searxng backend needs a URL — set SEARXNG_URL or "
                           "searxng_url in config.json (e.g. http://host:8080)")
-    params = urllib.parse.urlencode({
-        "q": query, "format": "json", "language": language,
-    })
-    raw = _get(f"{base.rstrip('/')}/search?{params}")
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError:
-        raise SearchError(
-            "searxng did not return JSON — enable it by adding 'json' to "
-            "search.formats in settings.yml")
-    # Zero results is a valid outcome for a structured API — return empty,
-    # don't error. (A real failure raises earlier: transport error or non-JSON.)
-    return [{"title": r.get("title", ""), "url": r.get("url", ""),
-             "snippet": r.get("content", "")}
-            for r in payload.get("results", [])][:count]
+    params = urllib.parse.urlencode({"q": query, "format": "json", "language": language})
+    errors = []
+    for base in bases:
+        try:
+            raw = _get(f"{base.rstrip('/')}/search?{params}")
+        except SearchError as e:
+            errors.append(str(e))
+            continue
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            errors.append(f"{base}: non-JSON response — enable 'json' in "
+                          "search.formats in settings.yml")
+            continue
+        results = [{"title": r.get("title", ""), "url": r.get("url", ""),
+                    "snippet": r.get("content", ""), "engine": r.get("engine", "")}
+                   for r in payload.get("results", [])][:count]
+        # Zero results is a valid outcome for a structured API — return empty.
+        return results, {
+            "instance": base,
+            "engines": sorted({r["engine"] for r in results if r["engine"]}),
+            "unresponsive": payload.get("unresponsive_engines", []),
+        }
+    # Every instance failed to respond — explicit failure (no cross-backend cascade).
+    raise SearchError("all SearXNG instances failed: " + " | ".join(errors))
 
 
 def backend_brave(query, region, count, language):
-    """Brave Search API. Key from BRAVE_API_KEY env or config.json. `country` drives region."""
+    """Brave Search API. Key from BRAVE_API_KEY env or config.json."""
     key = cfg("brave_api_key", env="BRAVE_API_KEY")
     if not key:
         raise SearchError("brave backend needs a key — set BRAVE_API_KEY or "
@@ -160,10 +196,10 @@ def backend_brave(query, region, count, language):
                headers={"Accept": "application/json",
                         "X-Subscription-Token": key})
     payload = json.loads(raw)
-    # Zero results is a valid outcome for a structured API — return empty.
-    return [{"title": r.get("title", ""), "url": r.get("url", ""),
-             "snippet": r.get("description", "")}
-            for r in payload.get("web", {}).get("results", [])][:count]
+    results = [{"title": r.get("title", ""), "url": r.get("url", ""),
+                "snippet": r.get("description", ""), "engine": "brave"}
+               for r in payload.get("web", {}).get("results", [])][:count]
+    return results, {"instance": "brave/api", "engines": ["brave"], "unresponsive": []}
 
 
 BACKENDS = {
@@ -193,27 +229,70 @@ def main(argv=None):
     ap.add_argument("--language", default=None,
                     help="override language code sent to searxng/brave "
                          "(default: derived from --region)")
+    ap.add_argument("--shopping", action="store_true",
+                    help="bias toward Swedish retailers/aggregators (product/price/stock)")
+    ap.add_argument("--site", default="",
+                    help="restrict to domain(s), comma-separated (e.g. prisjakt.nu,amazon.se)")
     ap.add_argument("--format", choices=["json", "text"], default="text")
     args = ap.parse_args(argv)
 
     backend = auto_backend() if args.backend == "auto" else args.backend
     _, ll = parse_region(args.region)
     language = args.language or ll
+    sites = [s.strip() for s in args.site.split(",") if s.strip()]
+
+    def search(user_query):
+        eff = apply_site_filter(user_query, args.shopping, sites)
+        results, meta = BACKENDS[backend](eff, args.region, args.count, language)
+        meta["effective_query"] = eff
+        return results, meta
 
     try:
-        results = BACKENDS[backend](args.query, args.region, args.count, language)
+        results, meta = search(args.query)
+        relaxed_to = None
+        # Relaxed-retry: on zero hits, drop the last term and try once more.
+        terms = args.query.split()
+        if not results and len(terms) > 2:
+            shorter = " ".join(terms[:-1])
+            r2, m2 = search(shorter)
+            if r2:
+                results, meta, relaxed_to = r2, m2, shorter
     except SearchError as e:
         print(f"error [{backend}]: {e}", file=sys.stderr)
         return 2
 
+    # Diagnostics on zero results — never leave the caller guessing (stderr).
+    if not results:
+        bits = ["0 results."]
+        ur = meta.get("unresponsive") or []
+        if ur:
+            bits.append("Unresponsive engines: "
+                        + ", ".join(f"{e} ({why})" for e, why in ur) + ".")
+        eng = meta.get("engines") or []
+        if eng:
+            bits.append("Responded: " + ", ".join(eng) + ".")
+        bits.append("Try broader terms"
+                    + (" or drop --shopping/--site filters." if (args.shopping or sites) else "."))
+        print(f"note [{backend}]: {' '.join(bits)}", file=sys.stderr)
+
     if args.format == "json":
-        print(json.dumps({"query": args.query, "region": args.region,
-                          "backend": backend, "results": results},
-                         ensure_ascii=False, indent=2))
+        out = {"query": args.query, "region": args.region, "backend": backend,
+               "instance": meta.get("instance"),
+               "effective_query": meta.get("effective_query"),
+               "unresponsive_engines": meta.get("unresponsive", []),
+               "results": results}
+        if relaxed_to:
+            out["relaxed_to"] = relaxed_to
+        print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
-        print(f"# {len(results)} results — backend={backend} region={args.region}\n")
+        head = (f"# {len(results)} results — backend={backend} "
+                f"instance={meta.get('instance')} region={args.region}")
+        if relaxed_to:
+            head += f'\n# (no hits for full query — relaxed to: "{relaxed_to}")'
+        print(head + "\n")
         for i, r in enumerate(results, 1):
-            print(f"{i}. {r['title']}\n   {r['url']}\n   {r['snippet']}\n")
+            eng = f"  [{r['engine']}]" if r.get("engine") else ""
+            print(f"{i}. {r['title']}\n   {r['url']}{eng}\n   {r['snippet']}\n")
     return 0
 
 
