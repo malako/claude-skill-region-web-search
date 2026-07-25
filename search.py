@@ -139,12 +139,11 @@ def backend_searxng(query, region, count, language):
         raise SearchError(
             "searxng did not return JSON — enable it by adding 'json' to "
             "search.formats in settings.yml")
-    out = [{"title": r.get("title", ""), "url": r.get("url", ""),
-            "snippet": r.get("content", "")}
-           for r in payload.get("results", [])][:count]
-    if not out:
-        raise SearchError("searxng returned zero results")
-    return out
+    # Zero results is a valid outcome for a structured API — return empty,
+    # don't error. (A real failure raises earlier: transport error or non-JSON.)
+    return [{"title": r.get("title", ""), "url": r.get("url", ""),
+             "snippet": r.get("content", "")}
+            for r in payload.get("results", [])][:count]
 
 
 def backend_brave(query, region, count, language):
@@ -161,12 +160,10 @@ def backend_brave(query, region, count, language):
                headers={"Accept": "application/json",
                         "X-Subscription-Token": key})
     payload = json.loads(raw)
-    out = [{"title": r.get("title", ""), "url": r.get("url", ""),
-            "snippet": r.get("description", "")}
-           for r in payload.get("web", {}).get("results", [])][:count]
-    if not out:
-        raise SearchError("brave returned zero results")
-    return out
+    # Zero results is a valid outcome for a structured API — return empty.
+    return [{"title": r.get("title", ""), "url": r.get("url", ""),
+             "snippet": r.get("description", "")}
+            for r in payload.get("web", {}).get("results", [])][:count]
 
 
 BACKENDS = {

@@ -1,45 +1,82 @@
-# claude-skill-web-search
+# claude-skill-region-web-search
 
-Workspace that produced **`region-web-search`**, a Claude Code skill for
-region-correct web search returning raw, citable results.
+A [Claude Code](https://claude.com/claude-code) skill for **region-correct web
+search that returns raw, citable results** — for when the built-in `WebSearch`
+tool is the wrong tool for the job.
 
-**Built:** 2026-07-25. **Status:** working. The skill lives at
-`~/.claude/skills/region-web-search/` (this folder is just the workspace).
+## What it does
 
-## Problem (verified against the live tool schemas)
+Claude Code's built-in `WebSearch` is **US-only**, so non-US queries (Swedish
+retailers, local prices, stock, services) don't surface or rank correctly. And
+both `WebSearch` and `WebFetch` return a **paraphrase written by a small fast
+model**, not the actual results — a hallucination risk when relayed as fact.
 
-- Built-in `WebSearch` description ends with **"US-only."** — non-US/Swedish
-  results don't surface.
-- Both `WebSearch` and `WebFetch` return **a paraphrase from a small fast
-  model**, not raw results — a hallucination risk when relayed as fact.
+This skill fixes both. It runs `search.py`, which returns raw
+`{title, url, snippet}` results you can cite directly, with a configurable
+region (default `se-sv`, Sweden/Swedish). One interface, three interchangeable
+backends:
 
-## What was built
+| Backend | Setup | Region | Notes |
+|---|---|---|---|
+| **SearXNG** (default) | self-host (Docker) | `language` param | **Robust.** Aggregates upstream engines server-side, so no per-IP block. No API key. |
+| DuckDuckGo | none | `kl` param | Keyless fallback, zero setup — but rate-limits the IP after a burst. Occasional use only. |
+| Brave | free API key | `country` param | Hosted API, no server to run. |
 
-A single skill, `region-web-search`, that runs `search.py` and returns raw
-`{title, url, snippet}` results. Region-configurable (`--region cc-ll`,
-default `se-sv`). One interface, three interchangeable backends selected by
-env var so every option stays open:
+`--backend auto` (the default) prefers **SearXNG → Brave → DuckDuckGo** based on
+what's configured.
 
-| Backend | Setup | Robustness |
-|---|---|---|
-| DuckDuckGo (default) | none, no key, no server | Occasional queries only — rate-limits the IP under load |
-| SearXNG | self-host, set `SEARXNG_URL` | Robust; server-side engine rotation, no per-IP block |
-| Brave | free key in `BRAVE_API_KEY` | Hosted API, external dependency |
+## Install
 
-`--backend auto` prefers SearXNG > Brave > DuckDuckGo based on what's configured.
+```bash
+git clone git@github.com:malako/claude-skill-region-web-search.git
+cd claude-skill-region-web-search
+ln -s "$(pwd)" ~/.claude/skills/region-web-search
+```
 
-## Empirical findings (observed on this machine)
+Only Python 3 + `beautifulsoup4` are needed for the DuckDuckGo backend. For the
+default SearXNG backend, bring up the bundled container:
 
-- DuckDuckGo HTML endpoint with `kl=se-sv` **returns genuine Swedish results**
-  keyless (bast-i-test.se, konsumentguiden.se, test.se, amazon.se).
-- After ~6–8 rapid requests DDG serves an anti-bot **"anomaly"** page and
-  returns zero results for *all* queries from the IP until it clears (minutes).
-  The skill detects this and reports it precisely.
-- Inference (not yet tested here): SearXNG avoids that block by querying
-  upstream engines server-side. Standing it up is the robustness upgrade path.
+```bash
+cp searxng/settings.yml.example searxng/config/settings.yml
+# set secret_key in that file to: openssl rand -hex 32
+cd searxng && docker compose up -d
+```
 
-## Open next steps
+Then point the skill at it (already the default): `searxng_url` in `config.json`.
 
-- [ ] Stand up SearXNG (Docker; candidate host `nuc-media`), enable the JSON
-      API (`json` in `search.formats`), set `SEARXNG_URL`, and confirm
-      `--backend auto` returns Swedish results under repeated queries.
+## Usage
+
+```bash
+python3 search.py "QUERY" [--region cc-ll] [--backend auto|searxng|duckduckgo|brave] \
+                          [--count N] [--format text|json]
+```
+
+```bash
+# Swedish product search, raw results
+python3 search.py "bäst i test luftvärmepump" --count 6
+
+# machine-readable
+python3 search.py "TP-Link TL-POE170S köp" --format json
+
+# a different region
+python3 search.py "beste wärmepumpe" --region de-de
+```
+
+Output (`--format json`): `{query, region, backend, results:[{title,url,snippet}]}`.
+A query with no hits returns an empty `results` list and exit 0 — not an error.
+
+## Configuration
+
+Settings live in `config.json`. Resolution order: **environment variable >
+`config.json` > built-in default**. Keys: `searxng_url`, `brave_api_key`,
+`default_region`, `default_backend`.
+
+To move the SearXNG host, change the one `searxng_url` line — nothing else. For
+a one-off override without editing the file: `SEARXNG_URL=http://host:8080`.
+
+The real `searxng/config/settings.yml` holds a `secret_key` and is gitignored;
+`settings.yml.example` is the template.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
