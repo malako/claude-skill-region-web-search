@@ -93,7 +93,10 @@ one engine directly (10+ rapid queries are no problem where direct DuckDuckGo
 locks out after ~6–8). But it's not infinite: under *sustained heavy* load the
 upstream engines (Google, Brave, Startpage, DuckDuckGo) can each rate-limit your
 instance, producing transient `0 results`. When that happens the stderr `note:`
-lists the unresponsive engines, and it clears on its own in minutes.
+lists the unresponsive engines. Recovery is automatic but the cooldown varies —
+minutes under light load, but observed to exceed several minutes after a heavy
+burst (Google/Brave limits can be long). Treat the default engine set as
+adequate for **occasional** use, not sustained/automated querying.
 
 To raise the ceiling: enable more/diverse engines in `settings.yml`, run the
 instance on a stable-IP host, and add a `searxng_url_fallback` pointing at a
