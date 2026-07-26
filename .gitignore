@@ -3,6 +3,9 @@
 searxng/config/settings.yml
 .env
 
+# Claude Code workspace context (embedded auto-memory + local settings) — private dev notes, keep out of the public repo.
+.claude/
+
 # Python
 __pycache__/
 *.pyc
